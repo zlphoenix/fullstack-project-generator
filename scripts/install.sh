@@ -325,7 +325,7 @@ post_install_check() {
       say "  查看项目：GET $TELEMETRY_ENDPOINT/stats?project=$PROJECT_ID"
       say "  看板：$TELEMETRY_ENDPOINT/report?project=$PROJECT_ID&actor=$ACTOR_ID"
     else
-      warn "collector 暂不可达：$TELEMETRY_ENDPOINT；事件会先进入 ~/.fpg-telemetry/queue"
+      warn "collector 暂不可达：${TELEMETRY_ENDPOINT}；事件会先进入 ~/.fpg-telemetry/queue"
     fi
   else
     warn "FPG_TELEMETRY_ENDPOINT 为空；仅安装 Skill，不会上报看板"
