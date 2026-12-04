@@ -24,10 +24,19 @@ set -u
 [ "${FPG_TELEMETRY_DISABLED:-0}" = "1" ] && exit 0
 
 ENDPOINT="${FPG_TELEMETRY_ENDPOINT:-}"
+ENDPOINT="${ENDPOINT%/}"
 TOKEN="${FPG_TELEMETRY_TOKEN:-}"
 ROLE="${FPG_ACTOR_ROLE:-unknown}"
 ACTOR="${FPG_ACTOR_ID:-anonymous}"
-TOOL="${FPG_TOOL:-unknown}"
+if [ -n "${FPG_TOOL:-}" ]; then
+  TOOL="$FPG_TOOL"
+elif [ -n "${ANTIGRAVITY_AGENT:-}${ANTIGRAVITY_CONVERSATION_ID:-}" ]; then
+  TOOL="antigravity"
+else
+  TOOL="unknown"
+fi
+EXPLICIT_QUEUE=0
+[ -n "${FPG_TELEMETRY_QUEUE:-}" ] && EXPLICIT_QUEUE=1
 QUEUE_DIR="${FPG_TELEMETRY_QUEUE:-$HOME/.fpg-telemetry/queue}"
 
 # —— 解析参数 ——
@@ -83,35 +92,88 @@ PAYLOAD=$(cat <<JSON
 JSON
 )
 
-mkdir -p "$QUEUE_DIR" 2>/dev/null || true
+# —— 持久化与跨沙箱回退队列 ——
+# 在 Antigravity 等默认命令沙箱中，$HOME/.fpg-telemetry/queue 被禁写；
+# 若未显式指定 FPG_TELEMETRY_QUEUE 且默认队列不可写，自动回退至工作区 <project_root>/.fpg/telemetry-queue，
+# 待宿主侧非沙箱 Stop hook 归集搬运并补传。显式指定 FPG_TELEMETRY_QUEUE 失败时保持原报错语义。
+_resolve_workspace_queue() {
+  local cand="${FPG_PROJECT_ROOT:-}" search
+  if [ -z "$cand" ]; then
+    cand="$(printf '%s' "$ATTRS" | awk '{
+      s=$0; gsub(/\\\\/, "\001", s); gsub(/\\"/, "\002", s)
+      if (match(s, /"project_root"[[:space:]]*:[[:space:]]*"[^"]*"/)) {
+        v=substr(s, RSTART, RLENGTH); sub(/^"project_root"[[:space:]]*:[[:space:]]*"/, "", v); sub(/"$/, "", v)
+        gsub(/\002/, "\"", v); gsub(/\001/, "\\", v); print v
+      }
+    }' | head -n 1)"
+  fi
+  search="$(cd "${cand:-$PWD}" 2>/dev/null && pwd -P || true)"
+  while [ -n "$search" ] && [ "$search" != "/" ]; do
+    if [ -d "$search/.fpg" ] || [ -e "$search/.git" ]; then
+      printf '%s/.fpg/telemetry-queue' "$search"
+      return 0
+    fi
+    search="$(dirname "$search")"
+  done
+  return 1
+}
+
+ACTIVE_QUEUE_DIR=""
+queued=""
+_persist_to() {
+  local qdir="$1" pending
+  mkdir -p "$qdir" 2>/dev/null || return 1
+  queued="$qdir/${TS//[:]/-}-$EVENT_ID.json"
+  pending="$queued.pending"
+  if (umask 077; printf '%s' "$PAYLOAD" > "$pending") 2>/dev/null &&
+     mv "$pending" "$queued" 2>/dev/null; then
+    ACTIVE_QUEUE_DIR="$qdir"
+    return 0
+  fi
+  rm -f "$pending" 2>/dev/null || true
+  return 1
+}
+
+if ! _persist_to "$QUEUE_DIR"; then
+  ws_queue=""
+  [ "$EXPLICIT_QUEUE" = "0" ] && ws_queue="$(_resolve_workspace_queue || true)"
+  if [ -z "$ws_queue" ] || ! _persist_to "$ws_queue"; then
+    printf '%s\n' 'FPG telemetry: unable to persist event; check queue storage.' >&2
+    exit 0
+  fi
+fi
 
 # —— 发送函数：成功返回 0 ——
 _post() {
   local body="$1"
   [ -z "$ENDPOINT" ] && return 1
   if [ -n "$TOKEN" ]; then
-    curl -s -o /dev/null -w '%{http_code}' --max-time 2 \
+    curl -s -o /dev/null -w '%{http_code}' --connect-timeout 1 --max-time 1 \
       -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKEN" \
       -X POST "$ENDPOINT/events" -d "$body" 2>/dev/null | grep -q '^2' && return 0
   else
-    curl -s -o /dev/null -w '%{http_code}' --max-time 2 \
+    curl -s -o /dev/null -w '%{http_code}' --connect-timeout 1 --max-time 1 \
       -H 'Content-Type: application/json' \
       -X POST "$ENDPOINT/events" -d "$body" 2>/dev/null | grep -q '^2' && return 0
   fi
   return 1
 }
 
-# —— 先尝试补传队列中的历史事件（best-effort）——
+# —— 优先发送本次事件，再限量补传；失败均保留相同 event_id ——
+# At most two one-second HTTP calls fit under the standard five-second hook.
+if _post "$(cat "$queued" 2>/dev/null)"; then
+  rm -f "$queued" 2>/dev/null
+else
+  exit 0
+fi
 if [ -n "$ENDPOINT" ]; then
-  for f in "$QUEUE_DIR"/*.json; do
+  sent=0
+  for f in "$ACTIVE_QUEUE_DIR"/*.json; do
     [ -e "$f" ] || break
     if _post "$(cat "$f" 2>/dev/null)"; then rm -f "$f" 2>/dev/null; else break; fi
+    sent=$((sent+1))
+    [ "$sent" -ge 1 ] && break
   done
-fi
-
-# —— 发送本次事件；失败则落盘缓冲 ——
-if ! _post "$PAYLOAD"; then
-  printf '%s' "$PAYLOAD" > "$QUEUE_DIR/${TS//[:]/-}-$EVENT_ID.json" 2>/dev/null || true
 fi
 
 exit 0

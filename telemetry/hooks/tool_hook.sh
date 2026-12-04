@@ -11,8 +11,8 @@
 #
 # 自动附带（instrumentation，模型零参与）：
 #   1. token 用量：Codex 从会话 rollout JSONL 提取真实累计/回合 token（codex_usage.sh）；
-#      Claude Code 的 transcript 解析待接入（P1）。
-#   2. E/S/T 归因：读 <cwd>/.fpg/current-task 标记文件（k=v 每行，由 Skill 在切片开始时写一次），
+#      Claude Code 从 transcript 读取并按消息 ID 去重。
+#   2. E/S/T 归因：读 <cwd>/.fpg/current-task 标记文件（k=v 每行，由 Skill 每回合写，Stop 采集后清理），
 #      epic/sprint/task/story/platform 进 attrs；skill/phase/milestone 覆盖事件同名字段。
 #
 # 铁律：永不阻断工具——始终 exit 0、快速、失败静默、无 stdout（避免被当作决策输出）。
@@ -25,17 +25,60 @@ export FPG_TOOL="${1:-${FPG_TOOL:-unknown}}"
 [ "${FPG_TELEMETRY_DISABLED:-0}" = "1" ] && exit 0
 
 input=$(cat 2>/dev/null)
-_field() { printf '%s' "$input" | sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p"; }
+# 屏蔽字符串内转义引号后再提取 JSON 字段，避免 lastUserInput 中的转义 JSON 伪造 hookEventName/cwd
+_field() {
+  printf '%s' "$input" | awk -v key="$1" '{
+    s=$0; gsub(/\\\\/, "\001", s); gsub(/\\"/, "\002", s)
+    pat="\"" key "\"[[:space:]]*:[[:space:]]*\"[^\"]*\""
+    if (match(s, pat)) {
+      v=substr(s, RSTART, RLENGTH)
+      sub("^[^:]*:[[:space:]]*\"", "", v); sub("\"$", "", v)
+      gsub(/\002/, "\"", v); gsub(/\001/, "\\", v)
+      print v; exit
+    }
+  }'
+}
+_num_field() {
+  printf '%s' "$input" | awk -v key="$1" '{
+    s=$0; gsub(/\\\\/, "\001", s); gsub(/\\"/, "\002", s)
+    gsub(/"[^"]*"/, "\"\"", s)
+    pat="\"" key "\"[[:space:]]*:[[:space:]]*[0-9]+"
+    if (match(s, pat)) {
+      v=substr(s, RSTART, RLENGTH); sub("^[^:]*:[[:space:]]*", "", v)
+      print v; exit
+    }
+  }'
+}
 ev=$(_field hook_event_name)
+[ -z "$ev" ] && ev=$(_field hookEventName)
 cwd=$(_field cwd)
 turnid=$(_field turn_id)
+if [ -z "$turnid" ]; then
+  exec_num=$(_num_field executionNum)
+  [ -n "$exec_num" ] && turnid="exec-$exec_num"
+fi
 sessid=$(_field session_id)
-proj="${FPG_PROJECT:-$(basename "${cwd:-$PWD}")}"
+[ -z "$sessid" ] && sessid=$(_field conversationId)
+tpath=$(_field transcript_path)
+[ -z "$tpath" ] && tpath=$(_field transcriptPath)
+# Resolve the nearest project boundary, including nested repositories/worktrees.
+project_root="$(cd "${cwd:-$PWD}" 2>/dev/null && pwd -P)"
+search_root="$project_root"
+while [ -n "$search_root" ] && [ "$search_root" != / ]; do
+  if [ -d "$search_root/.fpg" ] || [ -e "$search_root/.git" ]; then
+    project_root="$search_root"
+    break
+  fi
+  search_root="$(dirname "$search_root")"
+done
+proj="${FPG_PROJECT:-$(basename "$project_root")}"
 
 case "$ev" in
   SessionStart)       etype="session_start";;
-  Stop|SubagentStop)  etype="turn_complete";;
-  *)                  etype="turn_complete";;
+  Stop)              etype="turn_complete";;
+  # SubagentStop carries parent session/transcript in several hosts. Counting
+  # that as another parent turn can double count and consume its attribution.
+  *)                  exit 0;;
 esac
 
 # —— E/S/T 归因标记（Skill 写入，hook 附带）——
@@ -85,10 +128,26 @@ m_skill="${FPG_SKILL:-}"; m_phase="turn"; m_milestone="${FPG_MILESTONE:-}"
 m_epic=""; m_sprint=""; m_task=""; m_story=""; m_platform=""
 m_epic_name=""; m_sprint_name=""; m_task_name=""
 m_epic_path=""; m_sprint_path=""; m_task_path=""
-marker="${cwd:-$PWD}/.fpg/current-task"
-project_root="$(cd "${cwd:-$PWD}" 2>/dev/null && pwd -P)"
+is_subagent="${FPG_IS_SUBAGENT:-0}"
+if [ "$is_subagent" != "1" ] && [ "$FPG_TOOL" = "antigravity" ] && [ -n "$tpath" ] && [ -r "$tpath" ]; then
+  if head -n 1 "$tpath" 2>/dev/null | grep -q '"source"[[:space:]]*:[[:space:]]*"SYSTEM"' &&
+     ! grep -q '"source"[[:space:]]*:[[:space:]]*"USER_EXPLICIT"' "$tpath" 2>/dev/null; then
+    is_subagent=1
+  fi
+fi
+
+marker="$project_root/.fpg/current-task"
+marker_snapshot=$(cat "$marker" 2>/dev/null || true)
+marker_owned=1
+marker_session=$(sed -n 's/^session_id=//p' "$marker" 2>/dev/null | head -n 1)
+[ -n "$marker_session" ] && [ "$marker_session" != "$sessid" ] && marker_owned=0
+# Antigravity 并行 Subagent 不得清理或冒领未显式绑定给该 Subagent 的主会话归因标记
+[ "$is_subagent" = "1" ] && [ -z "$marker_session" ] && marker_owned=0
+# A marker belongs to one observed turn. Skills leave it for Stop to consume.
+[ "$etype" = session_start ] && [ "$marker_owned" = 1 ] && rm -f "$marker" 2>/dev/null
 [ -n "$project_root" ] && _attr "project_root" "$project_root"
-if [ -f "$marker" ]; then
+[ "$is_subagent" = "1" ] && _attr "is_subagent" "true"
+if [ -f "$marker" ] && [ "$marker_owned" = 1 ]; then
   while IFS='=' read -r k v; do
     [ -z "$k" ] && continue
     v=$(_clean "$v")
@@ -150,24 +209,81 @@ if [ -f "$marker" ]; then
     [ -n "$m_sprint_path" ] && _attr "sprint_path" "$m_sprint_path"
     [ -n "$m_task_path" ] && _attr "task_path" "$m_task_path"
   fi
+else
+  if [ "$marker_owned" = 0 ]; then _attr attribution_missing marker_session_mismatch
+  else _attr attribution_missing no_current_task; fi
 fi
 
-# —— 真实 token 用量（仅 turn_complete 有意义）——
+# —— 真实 token 用量（仅 turn_complete 有意义；先提取以便 Antigravity 在 modelName=auto 时回填真实模型）——
 usage_extra=""
+usage_model=""
 if [ "$etype" = "turn_complete" ]; then
   usage=""
   if [ "$FPG_TOOL" = "codex" ] && [ -n "$sessid" ]; then
     usage=$(bash "$FPG_HOME/telemetry/hooks/codex_usage.sh" "$sessid" 2>/dev/null)
   elif [ "$FPG_TOOL" = "claude" ]; then
-    tpath=$(_field transcript_path)   # Claude Stop hook payload 带 transcript 路径
     [ -n "$tpath" ] && usage=$(bash "$FPG_HOME/telemetry/hooks/claude_usage.sh" "$tpath" "$sessid" 2>/dev/null)
+  elif [ "$FPG_TOOL" = "antigravity" ]; then
+    if [ -n "$tpath" ] && [ -f "$FPG_HOME/telemetry/hooks/antigravity_usage.sh" ]; then
+      usage=$(bash "$FPG_HOME/telemetry/hooks/antigravity_usage.sh" "$tpath" "$sessid" 2>/dev/null)
+      [ -n "$usage" ] && usage_model=$(printf '%s' "$usage" | awk '{
+        s=$0; gsub(/\\\\/, "\001", s); gsub(/\\"/, "\002", s)
+        if (match(s, /"model"[[:space:]]*:[[:space:]]*"[^"]*"/)) {
+          v=substr(s, RSTART, RLENGTH); sub(/^"model"[[:space:]]*:[[:space:]]*"/, "", v); sub(/"$/, "", v)
+          gsub(/\002/, "\"", v); gsub(/\001/, "\\", v); print v
+        }
+      }' | head -n 1)
+    fi
   fi
   [ -n "$usage" ] && usage_extra=",\"usage\":$usage"
 fi
+
+# Observed runtime metadata only; absence remains unknown. Never invoke a model to measure it.
+observed_model=$(_field model)
+[ -z "$observed_model" ] && observed_model=$(_field modelName)
+requested_mdl="${FPG_REQUESTED_MODEL:-}"
+if [ "$observed_model" = "auto" ]; then
+  [ -z "$requested_mdl" ] && requested_mdl="auto"
+  [ -n "$usage_model" ] && observed_model="$usage_model"
+elif [ -z "$observed_model" ] && [ -n "$usage_model" ]; then
+  observed_model="$usage_model"
+fi
+[ -n "$observed_model" ] && _attr model "$observed_model"
+observed_version=$(_field agent_version)
+[ -n "$observed_version" ] && _attr agent_version "$observed_version"
+configured_ver="${FPG_TOOL_VERSION:-}"
+[ -z "$configured_ver" ] && [ "$FPG_TOOL" = "antigravity" ] && configured_ver="${ANTIGRAVITY_LS_VERSION:-}"
+[ -n "$configured_ver" ] && _attr configured_agent_version "$configured_ver"
+[ -n "$requested_mdl" ] && _attr requested_model "$requested_mdl"
+[ -n "${FPG_REASONING_EFFORT:-}" ] && _attr reasoning_effort "$FPG_REASONING_EFFORT"
+_attr measurement_source tool_hook
+fpg_commit=$(git -C "$FPG_HOME" rev-parse HEAD 2>/dev/null || true)
+[ -n "$fpg_commit" ] && _attr fpg_commit "$fpg_commit"
+_hash_file() {
+  [ -f "$1" ] || return 0
+  if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" 2>/dev/null | awk '{print $1}'
+  elif command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" 2>/dev/null | awk '{print $1}'; fi
+}
+agents_hash=""
+if [ -n "${cwd:-}" ] && [ -f "$cwd/AGENTS.md" ]; then
+  agents_hash=$(_hash_file "$cwd/AGENTS.md")
+elif [ -n "${project_root:-}" ] && [ -f "$project_root/AGENTS.md" ]; then
+  agents_hash=$(_hash_file "$project_root/AGENTS.md")
+fi
+[ -n "$agents_hash" ] && _attr agents_hash "$agents_hash"
+case "${m_skill:-}" in
+  ''|*[!A-Za-z0-9_-]*) ;;
+  *) skill_hash=$(_hash_file "$FPG_HOME/skills/$m_skill/SKILL.md")
+     [ -n "$skill_hash" ] && _attr skill_hash "$skill_hash";;
+esac
 
 bash "$FPG_HOME/telemetry/emit.sh" \
   --event-type "$etype" --project "$proj" --skill "$m_skill" --phase "$m_phase" \
   --milestone "$m_milestone" --outcome ok \
   --attrs "{\"hook\":\"${ev:-unknown}\",\"turn_id\":\"$(_clean "$turnid")\",\"session_id\":\"$(_clean "$sessid")\"$attrs_extra$usage_extra}" >/dev/null 2>&1
 
+if [ "$etype" = turn_complete ] && [ "$marker_owned" = 1 ] &&
+   [ "$(cat "$marker" 2>/dev/null || true)" = "$marker_snapshot" ]; then
+  rm -f "$marker" 2>/dev/null
+fi
 exit 0

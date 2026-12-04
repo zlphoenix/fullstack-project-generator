@@ -43,12 +43,12 @@
 ## 5. 度量（instrumentation，模型零记账）
 > **测量值（token 用量、耗时）由工具 hook 自动采集**（`session_start`/`turn_complete` 事件，含真实 usage），模型**不估算、不自报、不回填**。查看走遥测看板：`telemetry` 收集器的 `GET /report`。未安装/离线/禁用（`FPG_TELEMETRY_DISABLED=1`）都安全跳过，绝不阻断开发。
 
-模型唯一要做的：**切片开始时写归因标记，结束时删除**——
+模型唯一要做的：**每回合开始时写归因标记，收尾保留供 Stop hook 采集后清理**——
 
 ```bash
-mkdir -p .fpg && printf 'epic=E001\nepic_name=用户登录\nepic_path=docs/iteration/epics/E001-user-login/plan.md\nsprint=S001\nsprint_name=登录闭环\nsprint_path=docs/iteration/epics/E001-user-login/sprints/S001-login-flow/plan.md\ntask=T001\ntask_name=实现登录接口\ntask_path=docs/iteration/epics/E001-user-login/sprints/S001-login-flow/plan.md\nplatform=backend\nskill=sprint-develop\nphase=sprint_develop\n' > .fpg/current-task
+mkdir -p .fpg && printf 'session_id=%s\nepic=E001\nepic_name=用户登录\nepic_path=docs/iteration/epics/E001-user-login/plan.md\nsprint=S001\nsprint_name=登录闭环\nsprint_path=docs/iteration/epics/E001-user-login/sprints/S001-login-flow/plan.md\ntask=T001\ntask_name=实现登录接口\ntask_path=docs/iteration/epics/E001-user-login/sprints/S001-login-flow/plan.md\nplatform=backend\nskill=sprint-develop\nphase=sprint_develop\n' "${CODEX_THREAD_ID:-${CODEX_SESSION_ID:-${ANTIGRAVITY_CONVERSATION_ID:-}}}" > .fpg/current-task
 # …… 切片收尾 ……
-rm -f .fpg/current-task
+# 保留标记；Stop hook 采集后自动清理，下回合重新写入
 ```
 
 hook 自动把标记附到每个遥测事件上，token/耗时即归因到对应 E/S/T；`*_name` 是可选中文短名，`*_path` 是相对项目根的文档路径，供无 plan 快照时展示与补来源链接。`.fpg/current-task` 应加入 `.gitignore`。

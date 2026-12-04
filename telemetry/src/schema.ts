@@ -1,7 +1,7 @@
 // 遥测事件类型与校验。详见 ../schema.md
 
 export const ACTOR_ROLES = ["dev", "product", "qa", "ops", "pm", "unknown"] as const;
-export const TOOLS = ["claude", "codex", "unknown"] as const;
+export const TOOLS = ["claude", "codex", "antigravity", "unknown"] as const;
 export const EVENT_TYPES = [
   "skill_start",
   "skill_complete",

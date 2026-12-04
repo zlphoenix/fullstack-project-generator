@@ -10,9 +10,9 @@
 3. 一句话回答：**本切片让 Epic 哪条退出场景更接近全绿？** 答不出 = 非关键路径，停。
 4. 跑一次端到端冒烟（编译/启动）；失败先修或记入 `PROGRESS.md`，不在坏基线上叠代码。
 5. 与用户确认本次切片（平台/上下文边界）。若多个 Task 属于同一上下文边界，先回到 Sprint `plan.md` 合并为一个 Task 行；不得用 `T003-T004` 这类组合 ID。把唯一 Task 行状态改 `执行中`。
-6. 写归因标记（hook 自动采集 token/耗时，模型不记账）：
+6. 每个执行回合开始时写归因标记（hook 自动采集 token/耗时，模型不记账）：
    ```bash
-   mkdir -p .fpg && printf 'epic=E001\nepic_name=用户登录\nepic_path=docs/iteration/epics/E001-user-login/plan.md\nsprint=S001\nsprint_name=登录闭环\nsprint_path=docs/iteration/epics/E001-user-login/sprints/S001-login-flow/plan.md\ntask=T001\ntask_name=实现登录接口\ntask_path=docs/iteration/epics/E001-user-login/sprints/S001-login-flow/plan.md\nplatform=backend\nskill=sprint-develop\nphase=sprint_develop\n' > .fpg/current-task
+   mkdir -p .fpg && printf 'session_id=%s\nepic=E001\nepic_name=用户登录\nepic_path=docs/iteration/epics/E001-user-login/plan.md\nsprint=S001\nsprint_name=登录闭环\nsprint_path=docs/iteration/epics/E001-user-login/sprints/S001-login-flow/plan.md\ntask=T001\ntask_name=实现登录接口\ntask_path=docs/iteration/epics/E001-user-login/sprints/S001-login-flow/plan.md\nplatform=backend\nskill=sprint-develop\nphase=sprint_develop\n' "${CODEX_THREAD_ID:-${CODEX_SESSION_ID:-${ANTIGRAVITY_CONVERSATION_ID:-}}}" > .fpg/current-task
    ```
    `epic/sprint/task` 必须是计划树中已存在的精确 `E###/S###/T###`；hook 会静默拒绝非法归因，只保留回合事件和 `attribution_error`。
 7. 状态既已置 `执行中`，best-effort 同步计划侧到遥测（失败不阻断、不影响切片）：
@@ -47,6 +47,8 @@
    仅 WARN 的非本切片项不阻断；命中本切片（STOP）必须处置后再收尾。
 4. `worklog.md`/`smoke-report.md` 对应分节记录过程与验证证据（一次性产物入 `evidence/`，可复用脚本入项目测试/脚本目录）。叙述文档只写决策、范围、证据、冲突口径；Task/Sprint 状态看遥测/看板，不手抄状态副本。
 5. 更新 `PROGRESS.md`；描述性 commit（`feat(...): 实现 T001 ...`）。
-6. 删除归因标记：`rm -f .fpg/current-task`。
+6. 保留归因标记供 Stop hook 在回合结束时采集并清理；不要在回复前删除。下个执行回合重新写入。
 
 > 不回填 token/耗时——看遥测看板（`GET /report`）。
+
+归因只覆盖本回合明确的范围：单 Task 填精确 `task=T###`；规划或跨任务 QA 只填 Epic/Sprint，不分摊到 Task。同一回合涉及多个 Task 时省略 `task`，不把整回合消耗归给最后一个任务。Codex 标记绑定真实会话 ID；其他宿主仅在可观测到真实 session_id 时填写，否则留空。并行会话使用独立 worktree。

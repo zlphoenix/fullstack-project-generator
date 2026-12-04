@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light"><title>FPG · 研发观测</title>
+<link rel="stylesheet" href="/observatory/style.css"><script src="/observatory/app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#content">跳至内容</a>
+<aside class="sidebar">
+<a class="brand" href="#overview"><span class="brandmark">f.</span><span>FPG<span class="brand-sub">ENGINEERING OBSERVATORY</span></span></a>
+<div class="workspace-label"><span class="status-dot"></span>研发观测工作台 <span class="version">LOCAL</span></div>
+<nav aria-label="主要导航">
+<span class="nav-label">交付与过程</span>
+<a href="#overview" data-view="overview"><span>◈</span>交付总览</a>
+<a href="#tasks" data-view="tasks"><span>▦</span>项目与任务</a>
+<a href="#changes" data-view="changes"><span>⇄</span>计划变更</a>
+<a href="#events" data-view="events"><span>⌁</span>执行追溯</a>
+<a href="#artifacts" data-view="artifacts"><span>◇</span>代码与质量</a>
+<span class="nav-label">复盘与改进</span>
+<a href="#weekly" data-view="weekly"><span>▤</span>每周回顾</a>
+<a href="#benchmarks" data-view="benchmarks"><span>⊞</span>案例与基准</a>
+<a href="#decisions" data-view="decisions"><span>↗</span>变更决策</a>
+<span class="nav-label">管理</span>
+<a href="#diagnostics" data-view="diagnostics"><span>◎</span>数据诊断</a>
+<a href="#projects" data-view="projects"><span>⚙</span>项目设置</a>
+</nav>
+<div class="sidebar-footer"><span class="status-dot"></span><span>独立存储 · 本地自托管<br><small>数据用于改进，不作个人考核</small></span></div>
+</aside>
+<div class="workspace">
+<header class="topbar"><button id="menu" class="icon-button mobile" aria-label="展开导航">☰</button><div class="crumb">FPG <span>/</span> <b id="breadcrumb">交付总览</b></div><div class="top-actions"><span id="freshness" class="muted">等待连接</span><button id="auth" class="quiet">访问凭据</button><button id="refresh" class="quiet">↻ 刷新</button></div></header>
+<main id="content" tabindex="-1">
+<div class="page-heading"><div><div class="eyebrow" id="eyebrow">DELIVERY INTELLIGENCE</div><h1 id="title">交付总览</h1><p id="subtitle">从交付变化找到问题，用执行证据验证改进。</p></div><div id="page-actions" class="actions"></div></div>
+<section class="querybar" aria-label="查询条件">
+<label>项目<select id="project" aria-label="项目"><option value="">全部项目</option></select></label>
+<label>开始日期<input type="date" id="from" aria-label="开始日期"></label><span class="range-sep">—</span><label>结束日期<input type="date" id="to" aria-label="结束日期"></label>
+<label class="search-label">关键词<input id="q" aria-label="关键词" placeholder="任务、会话、事件…" type="search"></label>
+<button id="apply" class="primary">查询</button><button id="more-filters" class="quiet">筛选 ＋</button>
+</section>
+<section id="advanced" class="advanced" hidden aria-label="更多筛选">
+<label>Epic<input id="epic" aria-label="Epic" placeholder="E002"></label><label>Sprint<input id="sprint" aria-label="Sprint" placeholder="S001"></label><label>Task<input id="task" aria-label="Task" placeholder="T003"></label>
+<label>Agent<select id="agent" aria-label="Agent"><option value="">全部</option><option>codex</option><option>claude</option><option>antigravity</option><option>unknown</option></select></label>
+<label>模型<input id="model" aria-label="模型" placeholder="模型标识"></label><label>Skill<input id="skill" aria-label="Skill" placeholder="sprint-develop"></label><label>成员 ID<input id="actor_id" aria-label="成员 ID"></label><label>会话 ID<input id="session_id" aria-label="会话 ID"></label>
+<label>结果<select id="outcome" aria-label="结果"><option value="">全部</option><option value="ok">通过</option><option value="fail">失败</option><option value="skip">跳过</option></select></label>
+<label>计划状态<select id="status" aria-label="计划状态"><option value="">全部</option><option>未开始</option><option>执行中</option><option>阻塞</option><option>已实现</option><option>已验证</option><option>已完成</option><option>搁置</option></select></label>
+<label>事件类型<input id="event_type" aria-label="事件类型" placeholder="turn_complete"></label><button id="clear" class="quiet">清除筛选</button>
+</section>
+<div class="query-summary"><span id="query-scope">全部项目 · 全部时间</span><div class="actions"><select id="saved-queries" aria-label="已保存查询"><option value="">已保存查询</option></select><button id="save-query" class="text-button">保存查询</button><button id="share" class="text-button">复制链接</button></div></div>
+<div id="notice" role="status" hidden></div>
+<div id="view" aria-live="polite"><div class="loading">正在读取观测数据…</div></div>
+<footer class="main-footer"><span>FPG / 从事实到改进</span><span>计划是真源 · 证据可追溯 · 未知不等于零</span></footer>
+</main>
+</div>
+<dialog id="detail"><div class="dialog-heading"><div><div class="eyebrow">EVIDENCE & CONTEXT</div><h2 id="detail-title">详情</h2></div><button class="icon-button" id="close-detail" aria-label="关闭详情">×</button></div><div id="detail-body"></div></dialog>
+<dialog id="editor"><form id="editor-form"><div class="dialog-heading"><div><div class="eyebrow">FPG WORKSPACE</div><h2 id="editor-title">编辑</h2></div><button type="button" class="icon-button" id="close-editor" aria-label="关闭表单">×</button></div><p id="editor-description" class="muted"></p><div id="editor-fields"></div><div class="form-error" id="editor-error" role="alert"></div><div class="dialog-footer"><button type="button" id="cancel-editor" class="quiet">取消</button><button type="submit" class="primary" id="submit-editor">保存</button></div></form></dialog>
+<div id="toast" role="status" hidden></div>
+</body></html>

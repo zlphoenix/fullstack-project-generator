@@ -17,24 +17,33 @@ set -u
 
 TRANSCRIPT="${1:-}"
 SESSION_ID="${2:-}"
+case "$SESSION_ID" in *[!A-Za-z0-9_-]*) exit 0;; esac
 [ -z "$TRANSCRIPT" ] || [ ! -r "$TRANSCRIPT" ] && exit 0
 
 # 单遍累加：每条 assistant 行，取 "usage":{ 之后、第一个嵌套 { 之前的扁平段里的 4 个字段
 sums=$(awk '
   function num(str, key,   t) {
-    if (match(str, "\"" key "\":[0-9]+")) {
-      t = substr(str, RSTART, RLENGTH); sub("\"" key "\":", "", t); return t + 0
+    if (match(str, "\"" key "\"[[:space:]]*:[[:space:]]*[0-9]+")) {
+      t = substr(str, RSTART, RLENGTH); sub(/^[^:]*:[[:space:]]*/, "", t); return t + 0
     }
     return 0
   }
-  /"type":"assistant"/ && /"usage":\{/ {
+  /"type"[[:space:]]*:[[:space:]]*"assistant"/ && /"usage"[[:space:]]*:[[:space:]]*\{/ {
+    # One API message may appear once per content block/stream update.
+    # Keep its latest usage snapshot instead of charging each block again.
+    msg=$0; sub(/.*"message"[[:space:]]*:[[:space:]]*\{/, "", msg)
+    id="line-" NR
+    if (match(msg, /"id"[[:space:]]*:[[:space:]]*"[^"]+"/)) {
+      id=substr(msg,RSTART,RLENGTH); sub(/^[^:]*:[[:space:]]*"/, "", id); sub(/"$/, "", id)
+    }
     # 整行取每个字段第一次出现：message.usage 在 iterations 数组之前，首次出现即顶层值
-    inp += num($0, "input_tokens")
-    cc  += num($0, "cache_creation_input_tokens")
-    cr  += num($0, "cache_read_input_tokens")
-    out += num($0, "output_tokens")
+    inputs[id] = num($0, "input_tokens")
+    creations[id] = num($0, "cache_creation_input_tokens")
+    reads[id] = num($0, "cache_read_input_tokens")
+    outputs[id] = num($0, "output_tokens")
   }
-  END { printf "%d %d %d %d", inp, cc, cr, out }
+  END { for(id in inputs){inp+=inputs[id];cc+=creations[id];cr+=reads[id];out+=outputs[id]}
+    printf "%d %d %d %d", inp, cc, cr, out }
 ' "$TRANSCRIPT" 2>/dev/null)
 
 set -- $sums
@@ -50,8 +59,36 @@ prev=0
 [ -f "$state" ] && prev=$(cat "$state" 2>/dev/null) && case "$prev" in ''|*[!0-9]*) prev=0;; esac
 delta=$(( total - prev ))
 [ "$delta" -lt 0 ] && delta=$total
+version="$STATE_DIR/claude-${SESSION_ID:-default}.measurement"
+migrating=0
+# An old block-counted checkpoint cannot be subtracted from deduplicated usage.
+# Establish a new baseline, explicitly leaving the transition turn unknown.
+if [ -f "$state" ] && [ ! -f "$version" ]; then migrating=1; delta=0; fi
 printf '%s' "$total" > "$state" 2>/dev/null || true
+printf '%s' message_id_v2 > "$version" 2>/dev/null || true
 
-printf '{"input_tokens":%s,"cache_creation_input_tokens":%s,"cached_input_tokens":%s,"output_tokens":%s,"total_tokens":%s,"turn_total_tokens":%s,"source":"claude_transcript"}' \
-  "$inp" "$cc" "$cr" "$out" "$total" "$delta"
+components="$STATE_DIR/claude-${SESSION_ID:-default}.components"
+components_known=1
+[ ! -f "$components" ] && [ "$prev" -gt 0 ] && components_known=0
+pinp=0 pcc=0 pcr=0 pout=0
+if [ -f "$components" ]; then read -r pinp pcc pcr pout < "$components" || true; fi
+case "$pinp:$pcc:$pcr:$pout" in *[!0-9:]*|'') pinp=$inp; pcc=$cc; pcr=$cr; pout=$out;; esac
+if [ "$delta" -eq "$total" ]; then pinp=0; pcc=0; pcr=0; pout=0; fi
+if [ "$migrating" = 1 ]; then pinp=$inp; pcc=$cc; pcr=$cr; pout=$out; fi
+dinp=$((inp-pinp)); dcc=$((cc-pcc)); dcr=$((cr-pcr)); dout=$((out-pout))
+[ "$dinp" -lt 0 ] && dinp=$inp
+[ "$dcc" -lt 0 ] && dcc=$cc
+[ "$dcr" -lt 0 ] && dcr=$cr
+[ "$dout" -lt 0 ] && dout=$out
+printf '%s %s %s %s\n' "$inp" "$cc" "$cr" "$out" > "$components" 2>/dev/null || true
+if [ "$migrating" = 1 ]; then
+  printf '{"input_tokens":%s,"cache_creation_input_tokens":%s,"cached_input_tokens":%s,"output_tokens":%s,"total_tokens":%s,"measurement":"checkpoint_migration_unknown","source":"claude_transcript"}' "$inp" "$cc" "$cr" "$out" "$total"
+  exit 0
+fi
+if [ "$components_known" -eq 0 ]; then
+  printf '{"input_tokens":%s,"cache_creation_input_tokens":%s,"cached_input_tokens":%s,"output_tokens":%s,"total_tokens":%s,"turn_total_tokens":%s,"measurement":"total_delta_components_unknown","source":"claude_transcript"}' "$inp" "$cc" "$cr" "$out" "$total" "$delta"
+  exit 0
+fi
+printf '{"input_tokens":%s,"cache_creation_input_tokens":%s,"cached_input_tokens":%s,"output_tokens":%s,"total_tokens":%s,"turn_total_tokens":%s,"turn_input_tokens":%s,"turn_cache_creation_input_tokens":%s,"turn_cached_input_tokens":%s,"turn_output_tokens":%s,"measurement":"cumulative_delta","source":"claude_transcript"}' \
+  "$inp" "$cc" "$cr" "$out" "$total" "$delta" "$dinp" "$dcc" "$dcr" "$dout"
 exit 0

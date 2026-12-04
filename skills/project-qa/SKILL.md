@@ -22,9 +22,9 @@ description: |
 
 1. 读 `./references/testing-strategy.md`、最新 `docs/iteration/epics/E###-*/sprints/S###-*/plan.md`（从 Task、Given/When/Then 和并行边界推导测试场景）、`api/openapi.yaml`（契约测试 endpoint）。旧项目兼容读取 `docs/sprint-N.md`。
 2. 从 `docs/architecture.md` 的平台列表确认测哪些平台；询问用户聚焦单平台还是全平台。
-3. 写归因标记（token/耗时由 hook 自动采集）：
+3. 每个执行回合写归因标记（token/耗时由 hook 自动采集）：
    ```bash
-   mkdir -p .fpg && printf 'epic=E###\nsprint=S###\nskill=project-qa\nphase=qa\n' > .fpg/current-task
+   mkdir -p .fpg && printf 'session_id=%s\nepic=E###\nsprint=S###\nskill=project-qa\nphase=qa\n' "${CODEX_THREAD_ID:-${CODEX_SESSION_ID:-${ANTIGRAVITY_CONVERSATION_ID:-}}}" > .fpg/current-task
    ```
 
 ---
@@ -65,5 +65,7 @@ description: |
 
 1. 更新 Sprint `smoke-report.md` 对应分节：pass/fail/blocked、验证命令、关键证据、golden case 链接、测试缺口；一次性证据放 `evidence/`，可复用 golden case 放项目测试目录。
 2. 更新对应 Sprint `plan.md` 的 Task 行：通过独立验收为 `已验证`（附证据链接）；报告与父级汇总完成后由协调线程标 `已完成`；验收失败保持/退回 `已实现` 或 `阻塞`，记录缺口与下一步。
-3. 更新 `PROGRESS.md`；删除归因标记 `rm -f .fpg/current-task`。提示：
+3. 更新 `PROGRESS.md`；保留归因标记，交 Stop hook 采集后清理（每回合重新写入）。提示：
 > "测试已生成并通过。下一步请使用 **project-deploy** 配置部署环境。"
+
+归因只覆盖本回合明确的范围：单 Task 填精确 `task=T###`；规划或跨任务 QA 只填 Epic/Sprint，不分摊到 Task。同一回合涉及多个 Task 时省略 `task`，不把整回合消耗归给最后一个任务。Codex 标记绑定真实会话 ID；其他宿主仅在可观测到真实 session_id 时填写，否则留空。并行会话使用独立 worktree。

@@ -21,9 +21,9 @@ description: |
 1. 读 `.fpg/references/iteration-governance.md`、`.fpg/references/methodology.md`、`docs/PRD.md`（全部 Story 与优先级）、`api/openapi.yaml`（若有）。
 2. 读 `docs/iteration/plan.md`（若有）与 `PROGRESS.md` 确认已交付内容；旧项目兼容 `docs/sprint-N.md`，新计划优先 E/S/T 结构。
 3. **确定编号**：选定或创建 Epic `E###`；在该 Epic 下扫描 `sprints/S###-*` 取最大编号 +1。短编号输入（`e1-s2-t5`）按治理规范归一化。
-4. 写归因标记（token/耗时由 hook 自动采集，不手工估算）：
+4. 每个执行回合写归因标记（token/耗时由 hook 自动采集，不手工估算）：
    ```bash
-   mkdir -p .fpg && printf 'epic=E###\nsprint=S###\nskill=sprint-plan\nphase=sprint_plan\n' > .fpg/current-task
+   mkdir -p .fpg && printf 'session_id=%s\nepic=E###\nsprint=S###\nskill=sprint-plan\nphase=sprint_plan\n' "${CODEX_THREAD_ID:-${CODEX_SESSION_ID:-${ANTIGRAVITY_CONVERSATION_ID:-}}}" > .fpg/current-task
    ```
 
 ### 1.1 Epic 灵魂拷问闸门（新建/重启 Epic 时必过，答不出即阻塞）
@@ -73,6 +73,8 @@ description: |
    ```
    该命令 best-effort、始终不阻断；失败不影响 Sprint plan 产物。
 3. 列出本 Sprint 风险（第三方依赖、新技术点）。
-4. 更新 `PROGRESS.md`（当前 Sprint、目标、下一步=开发）；删除归因标记 `rm -f .fpg/current-task`。
+4. 更新 `PROGRESS.md`（当前 Sprint、目标、下一步=开发）；保留归因标记，交 Stop hook 采集后清理（每回合重新写入）。
 5. 提示：
 > "Sprint 计划已保存至 docs/iteration/epics/E###-.../sprints/S###-.../plan.md。下一步请使用 **sprint-develop** 实现（一次 1 个上下文切片；同边界小任务先合并为一个 Task）。"
+
+归因只覆盖本回合明确的范围：单 Task 填精确 `task=T###`；规划或跨任务 QA 只填 Epic/Sprint，不分摊到 Task。同一回合涉及多个 Task 时省略 `task`，不把整回合消耗归给最后一个任务。Codex 标记绑定真实会话 ID；其他宿主仅在可观测到真实 session_id 时填写，否则留空。并行会话使用独立 worktree。

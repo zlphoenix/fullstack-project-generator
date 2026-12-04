@@ -7,7 +7,7 @@
 
 | 文件 | 作用 | 语言 | 验证 |
 |---|---|---|---|
-| `install.sh` | 跨工具安装/分发：为每个 SKILL 建软链（默认项目级、不覆盖同名）、部署 `project-template/` 公共文件、生成遥测环境文件；幂等、支持 `--dry-run` | shell | `bash scripts/install.sh --project-dir <proj> --tools claude --dry-run` |
+| `install.sh` | 跨工具安装/分发（`claude,codex,antigravity`）：为每个 SKILL 建软链（默认项目级、不覆盖同名）、按 `--tools` 接入/卸载 hook（`.agents/hooks.json` 按 `"fpg-telemetry"` 命名空间原子合并）、部署 `project-template/` 公共文件、生成遥测环境文件；幂等、支持 `--dry-run` | shell | `bash scripts/install.sh --project-dir <proj> --tools antigravity --dry-run` |
 
 > **无 Python**（[ADR-013](../docs/00-决策记录.md)）：已移除 `project_state.py`。跨会话进展由项目产物派生 + 遥测事件统一收集。工具脚本（`init_project.py`/`generate_api_contract.py`，仍在各 SKILL 下）的移植推迟 M2（[ADR-014](../docs/00-决策记录.md)）。
 

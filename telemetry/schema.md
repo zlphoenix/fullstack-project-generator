@@ -12,7 +12,7 @@
 | `ts` | string(ISO8601 UTC) | ✅ | 事件发生时间，如 `2026-05-30T08:12:30Z` |
 | `actor_role` | enum | ✅ | `dev` \| `product` \| `qa` \| `ops` \| `pm` \| `unknown` |
 | `actor_id` | string | ⬜ | 不透明标识（建议哈希后的工号/邮箱），缺省 `anonymous` |
-| `tool` | enum | ✅ | `claude` \| `codex` \| `unknown`（运行的 Agent 工具） |
+| `tool` | enum | ✅ | `claude` \| `codex` \| `antigravity` \| `unknown`（运行的 Agent 工具） |
 | `project_id` | string | ✅ | 项目标识（建议用项目名 kebab-case） |
 | `milestone` | string | ⬜ | 项目当前里程碑（如 `M1`/`M2`/`Sprint-3`），用于"进展到哪"维度 |
 | `skill` | string | ⬜ | 触发的 Skill 名，如 `sprint-develop` |
@@ -91,7 +91,7 @@
 ```
 
 - `total_tokens` 等为**会话累计**值；`turn_total_tokens` 为**本回合增量**（聚合用它，避免重复累计）。
-- 来源：Codex 由 `hooks/codex_usage.sh` 从会话 rollout JSONL 提取；Claude Code 由 `hooks/claude_usage.sh` 从 Stop hook 的 `transcript_path` 提取。两者均已支持。
+- 来源：Codex 由 `hooks/codex_usage.sh` 从会话 rollout JSONL 提取；Claude Code 由 `hooks/claude_usage.sh` 从 Stop hook 的 `transcript_path` 提取；Google Antigravity 由 `hooks/antigravity_usage.sh` 从 Stop hook 的 `transcriptPath` 按 `step_index` 快照提取（`source: "antigravity_transcript"`）。三者均已支持。
 - `emit.sh --usage '<json>'` 可显式附带（hook 内部已自动处理）。
 
 ## attrs 中的 E/S/T 归因 —— `.fpg/current-task` 标记文件
@@ -145,3 +145,15 @@ hook 上报时自动读取：`project_root` 来自 payload `cwd` 的绝对路径
 - **token 用量**：`sum(turn_complete.attrs.usage.turn_total_tokens)`，按 project / phase / skill / epic / sprint / task 分组
 - **活跃耗时（近似）**：同一 `session_id` 内相邻 `turn_complete` 的时间差（超过 30 分钟视为空闲、不计入），按 phase/skill 归集
 - **skill 命中**：各事件按 `skill` 字段分组计数（哪些 Skill 被触发、频次）
+
+## 新版观测扩展（向后兼容）
+
+不新增顶层必填字段；旧事件仍可接收。用量、配置和工具字段均位于开放的 `attrs` 中，未知可省略，不能以零代替：
+
+- `usage.turn_input_tokens`、`turn_output_tokens`、`turn_cached_input_tokens`、`turn_reasoning_tokens`：仅明确的本回合增量；`turn_total_tokens` 是唯一 Token 总量求和来源，缓存/推理是分项，不能再次加到总量。
+- `runtime`：模型/宿主/Skill/工具配置版本和内容哈希；实际字段以 hooks 采集结果为准，不猜测模型快照。
+- `tools`：工具名称、调用/失败计数和版本元数据；未捕获不等于未调用。
+- `task_refs`：明确完整键数组；多任务共享回合保留在未分配汇总，不复制消耗。
+- `change_reason`：计划修订原因；`source` 保留来源路径、commit 和仓库 URL。
+
+观测实体不作为遥测事件混存：项目配置、人工关联/备注、批准基线、Git 证据、周报、案例、trial 和决策保存在 `observatory_records`，旧修订保存在 `observatory_revisions`。案例/运行/周报/决策使用专属 API 校验；通用 `/records` 不能绕过冻结案例与运行约束。日常不上传代码或对话；人工确认的脱敏基准文本 fixture 与选定文档证据按 ADR-021 独立保留。

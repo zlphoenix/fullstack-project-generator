@@ -11,7 +11,7 @@
 - **过程状态以 telemetry / 看板为 canonical source**。plan 清单行是规划期可读索引与 telemetry 同步输入；叙述文档不得逐字复制 Task/Sprint 状态，需要引用时写“状态看 telemetry/看板”，不手抄状态台账。
 - 叙述文档职责边界：只承载**决策、范围、证据、冲突口径**，不承载会漂移的状态副本。`smoke-report.md` 写验证事实与证据，`worklog.md` 写过程事实，review/checklist 写审查结论；状态结论回到 telemetry。
 - plan.md 保留直接子级清单、证据链接、Epic/Sprint 级 Token 预算上限（熔断输入），并通过 `plan-sync` 覆盖读侧快照。
-- 归因：Skill 在切片开始时写项目根 `.fpg/current-task`（k=v 每行：epic/sprint/task/story/platform/skill/phase），切片结束删除；hook 自动附带到遥测事件。`epic/sprint/task` 必须是计划树里已存在的精确 `E###/S###/T###`，不得写组合 ID、范围、别名或未列入计划的编号；非法标记不提交 E/S/T 归因，只保留回合事件和 `attribution_error`。
+- 归因：Skill 在每个执行回合开始时写项目根 `.fpg/current-task`（k=v 每行：epic/sprint/task/story/platform/skill/phase），收尾保留，Stop hook 采集后清理；hook 自动附带到遥测事件。`epic/sprint/task` 必须是计划树里已存在的精确 `E###/S###/T###`，不得写组合 ID、范围、别名或未列入计划的编号；非法标记不提交 E/S/T 归因，只保留回合事件和 `attribution_error`。
 
 ## 1. 层级与编号
 

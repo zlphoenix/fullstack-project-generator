@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# fullstack-project-generator 跨工具安装/分发器（Claude Code + Codex）
+# fullstack-project-generator 跨工具安装/分发器（Claude Code + Codex + Google Antigravity）
 #
 # 职责（全部幂等、不覆盖、可 --dry-run 预览）：
 #   1) 为每个 SKILL 建软链到各工具的 skills 目录（默认项目级，可选用户级）；同名不覆盖（跳过并告警）
@@ -10,7 +10,7 @@
 #   无 Python、无 MCP（见 docs/00-决策记录.md ADR-013/015）。
 #
 # 用法：
-#   bash scripts/install.sh --project-dir <项目路径> [--tools claude,codex]
+#   bash scripts/install.sh --project-dir <项目路径> [--tools claude,codex,antigravity]
 #        [--scope project|user] [--telemetry-endpoint URL] [--role dev|product|qa|ops|pm]
 #        [--user <id>] [--name <显示名>] [--project-id <id>] [--dry-run]
 #
@@ -46,6 +46,7 @@ FPG_HOME="$(cd "$SCRIPT_DIR/.." && pwd)"
 # —— 默认参数 ——
 SCOPE="project"
 TOOLS="claude,codex"
+TOOLS_ARG=0
 PROJECT_DIR="$(pwd)"
 TELEMETRY_ENDPOINT=""
 ENDPOINT_ARG=0
@@ -66,7 +67,7 @@ ZSHENV_END="# <<< fpg-telemetry <<<"
 while [ $# -gt 0 ]; do
   case "$1" in
     --scope) SCOPE="$2"; shift 2;;
-    --tools) TOOLS="$2"; shift 2;;
+    --tools) TOOLS="$2"; TOOLS_ARG=1; shift 2;;
     --project-dir) PROJECT_DIR="$2"; shift 2;;
     --telemetry-endpoint) TELEMETRY_ENDPOINT="$2"; ENDPOINT_ARG=1; shift 2;;
     --role) ROLE="$2"; shift 2;;
@@ -150,13 +151,61 @@ command -v bun  >/dev/null 2>&1 || say "  ⚠️  未找到 bun（仅遥测后�
 command -v curl >/dev/null 2>&1 || say "  ⚠️  未找到 curl（遥测 emit.sh 需要）"
 say ""
 
+# —— 工具名归一化与选择集 ——
+normalize_tool() {
+  case "$1" in
+    claude|codex)    printf '%s' "$1";;
+    antigravity|agy) printf 'antigravity';;
+    *)               printf '';;
+  esac
+}
+
+RESOLVED_TOOLS=()
+UNKNOWN_TOOLS=()
+IFS=',' read -ra RAW_TOOL_LIST <<< "$TOOLS"
+for raw_tool in "${RAW_TOOL_LIST[@]+"${RAW_TOOL_LIST[@]}"}"; do
+  [ -z "$raw_tool" ] && continue
+  norm_tool="$(normalize_tool "$raw_tool")"
+  if [ -z "$norm_tool" ]; then
+    UNKNOWN_TOOLS+=("$raw_tool")
+  else
+    already=0
+    for existing_tool in "${RESOLVED_TOOLS[@]+"${RESOLVED_TOOLS[@]}"}"; do
+      [ "$existing_tool" = "$norm_tool" ] && already=1 && break
+    done
+    [ "$already" = "0" ] && RESOLVED_TOOLS+=("$norm_tool")
+  fi
+done
+
+has_tool() {
+  local target="$1" item
+  for item in "${RESOLVED_TOOLS[@]+"${RESOLVED_TOOLS[@]}"}"; do
+    [ "$item" = "$target" ] && return 0
+  done
+  return 1
+}
+
+json_runtime() {
+  if command -v bun >/dev/null 2>&1; then printf 'bun'
+  elif command -v node >/dev/null 2>&1; then printf 'node'
+  else printf ''; fi
+}
+
 # —— 各工具 skills 目标目录 ——
 skills_target_dir() {
   local tool="$1"
   if [ "$SCOPE" = "user" ]; then
-    case "$tool" in claude) echo "$HOME/.claude/skills";; codex) echo "$HOME/.codex/skills";; esac
+    case "$tool" in
+      claude)      echo "$HOME/.claude/skills";;
+      codex)       echo "$HOME/.codex/skills";;
+      antigravity) echo "$HOME/.gemini/config/skills";;
+    esac
   else
-    case "$tool" in claude) echo "$PROJECT_DIR/.claude/skills";; codex) echo "$PROJECT_DIR/.codex/skills";; esac
+    case "$tool" in
+      claude)      echo "$PROJECT_DIR/.claude/skills";;
+      codex)       echo "$PROJECT_DIR/.codex/skills";;
+      antigravity) echo "$PROJECT_DIR/.agents/skills";;
+    esac
   fi
 }
 
@@ -175,10 +224,10 @@ link_skills() {
       if [ "$(readlink "$dst")" = "$FPG_HOME/skills/$name" ]; then
         run "ln -snf '$FPG_HOME/skills/$name' '$dst'"
       else
-        warn "跳过 $name：已存在指向他处的软链（不覆盖）"
+        warn "跳过 ${name}：已存在指向他处的软链（不覆盖）"
       fi
     elif [ -e "$dst" ]; then
-      warn "跳过 $name：已存在同名 skill（不覆盖用户已有）"
+      warn "跳过 ${name}：已存在同名 skill（不覆盖用户已有）"
     else
       run "ln -snf '$FPG_HOME/skills/$name' '$dst'"
     fi
@@ -211,20 +260,144 @@ deploy_common() {
   else
     warn "跳过 .fpg/bin：已存在非软链目录（不覆盖）"
   fi
+  # Antigravity 双规则冲突提示：AGENTS.md 与 GEMINI.md 会被同时分层加载
+  if has_tool antigravity && [ -f "$PROJECT_DIR/GEMINI.md" ] && ! grep -q 'AGENTS.md' "$PROJECT_DIR/GEMINI.md" 2>/dev/null; then
+    warn "检测到 GEMINI.md 未引用 AGENTS.md：Antigravity 会同时加载两者，建议精简 GEMINI.md 并指回 AGENTS.md 以避免双倍上下文与规则冲突"
+  fi
 }
 
-# —— 工具侧自动埋点 hook（--wire-hooks）——
+antigravity_hook_command() {
+  local fallback="$1"
+  printf 'sh -c '\''[ -r "$HOME/.fpg-telemetry/env.sh" ] && . "$HOME/.fpg-telemetry/env.sh" >/dev/null 2>&1; if [ -n "${FPG_HOME:-}" ] && [ -r "$FPG_HOME/telemetry/hooks/antigravity_hook.sh" ]; then exec bash "$FPG_HOME/telemetry/hooks/antigravity_hook.sh"; fi; printf "%s\\n"'\''' "$fallback"
+}
+
+wire_antigravity_hooks() {
+  local agy_json="$PROJECT_DIR/.agents/hooks.json"
+  local cmd_start cmd_stop
+  cmd_start="$(antigravity_hook_command '{}')"
+  cmd_stop="$(antigravity_hook_command '{\"decision\":\"allow\"}')"
+
+  if [ ! -e "$agy_json" ]; then
+    run "mkdir -p '$PROJECT_DIR/.agents'"
+    if [ "$DRY_RUN" = "1" ]; then
+      say "  [dry-run] 写入 ${agy_json}（命名空间 fpg-telemetry）"
+    else
+      local rt; rt="$(json_runtime)"
+      if [ -n "$rt" ]; then
+        AGY_JSON_PATH="$agy_json" AGY_CMD_START="$cmd_start" AGY_CMD_STOP="$cmd_stop" "$rt" -e '
+          const fs = require("node:fs");
+          const spec = {
+            "fpg-telemetry": {
+              SessionStart: [{ type: "command", command: process.env.AGY_CMD_START, timeout: 5 }],
+              Stop: [{ type: "command", command: process.env.AGY_CMD_STOP, timeout: 5 }],
+            },
+          };
+          fs.writeFileSync(process.env.AGY_JSON_PATH, JSON.stringify(spec, null, 2) + "\n");
+        '
+      else
+        local esc_start esc_stop
+        esc_start="$(printf '%s' "$cmd_start" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
+        esc_stop="$(printf '%s' "$cmd_stop" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
+        cat > "$agy_json" <<JSON
+{
+  "fpg-telemetry": {
+    "SessionStart": [
+      { "type": "command", "command": "$esc_start", "timeout": 5 }
+    ],
+    "Stop": [
+      { "type": "command", "command": "$esc_stop", "timeout": 5 }
+    ]
+  }
+}
+JSON
+      fi
+      say "  写入 ${agy_json}（命名空间 fpg-telemetry）"
+    fi
+    return 0
+  fi
+
+  if [ "$DRY_RUN" = "1" ]; then
+    say "  [dry-run] 合并 fpg-telemetry 命名空间到 ${agy_json}（保留其他 hook）"
+    return 0
+  fi
+
+  local rt; rt="$(json_runtime)"
+  if [ -z "$rt" ]; then
+    warn "跳过 Antigravity hooks：${agy_json} 已存在且未找到 bun/node 安全合并（请手动添加 fpg-telemetry 键）"
+    return 0
+  fi
+
+  if AGY_JSON_PATH="$agy_json" AGY_CMD_START="$cmd_start" AGY_CMD_STOP="$cmd_stop" "$rt" -e '
+    const fs = require("node:fs");
+    const p = process.env.AGY_JSON_PATH;
+    const raw = JSON.parse(fs.readFileSync(p, "utf8"));
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) process.exit(2);
+    raw["fpg-telemetry"] = {
+      SessionStart: [{ type: "command", command: process.env.AGY_CMD_START, timeout: 5 }],
+      Stop: [{ type: "command", command: process.env.AGY_CMD_STOP, timeout: 5 }],
+    };
+    const tmp = p + ".fpg-tmp";
+    fs.writeFileSync(tmp, JSON.stringify(raw, null, 2) + "\n");
+    fs.renameSync(tmp, p);
+  ' 2>/dev/null; then
+    say "  合并 fpg-telemetry 到 ${agy_json}（保留已有其他 hook）"
+  else
+    rm -f "${agy_json}.fpg-tmp" 2>/dev/null || true
+    warn "跳过 Antigravity hooks：${agy_json} 非合法 JSON 对象（不覆盖）"
+  fi
+}
+
+unwire_antigravity_hooks() {
+  local agy_json="$PROJECT_DIR/.agents/hooks.json"
+  [ -f "$agy_json" ] || return 0
+  if ! grep -q '"fpg-telemetry"' "$agy_json" 2>/dev/null; then
+    return 0
+  fi
+  say "▶ 从 ${agy_json} 移除 fpg-telemetry hook 命名空间"
+  if [ "$DRY_RUN" = "1" ]; then
+    say "  [dry-run] 移除 ${agy_json} 中的 fpg-telemetry（若无其他 hook 则删除文件）"
+    return 0
+  fi
+  local rt; rt="$(json_runtime)"
+  if [ -z "$rt" ]; then
+    warn "保留 ${agy_json}：未找到 bun/node 安全移除 fpg-telemetry 键，请手动清理"
+    return 0
+  fi
+  if AGY_JSON_PATH="$agy_json" "$rt" -e '
+    const fs = require("node:fs");
+    const p = process.env.AGY_JSON_PATH;
+    const raw = JSON.parse(fs.readFileSync(p, "utf8"));
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) process.exit(2);
+    delete raw["fpg-telemetry"];
+    if (Object.keys(raw).length === 0) {
+      fs.unlinkSync(p);
+    } else {
+      const tmp = p + ".fpg-tmp";
+      fs.writeFileSync(tmp, JSON.stringify(raw, null, 2) + "\n");
+      fs.renameSync(tmp, p);
+    }
+  ' 2>/dev/null; then
+    rmdir "$PROJECT_DIR/.agents" 2>/dev/null || true
+    say "  已移除。"
+  else
+    rm -f "${agy_json}.fpg-tmp" 2>/dev/null || true
+    warn "跳过 ${agy_json}：JSON 解析失败（未修改）"
+  fi
+}
+
+# —— 工具侧自动埋点 hook（--wire-hooks，严格按 --tools 选择集执行）——
 wire_hooks() {
   local hook="$FPG_HOME/telemetry/hooks/tool_hook.sh"
   say "▶ 接入工具自动埋点 hook（不覆盖已有配置）"
-  # Codex: <repo>/.codex/hooks.json
-  local codex_json="$PROJECT_DIR/.codex/hooks.json"
-  if [ -e "$codex_json" ]; then
-    warn "跳过 Codex hooks：$codex_json 已存在（请手动合并 SessionStart/Stop → $hook codex）"
-  else
-    run "mkdir -p '$PROJECT_DIR/.codex'"
-    if [ "$DRY_RUN" = "1" ]; then say "  [dry-run] 写入 $codex_json"; else
-      cat > "$codex_json" <<JSON
+  if has_tool codex; then
+    # Codex: <repo>/.codex/hooks.json
+    local codex_json="$PROJECT_DIR/.codex/hooks.json"
+    if [ -e "$codex_json" ]; then
+      warn "跳过 Codex hooks：$codex_json 已存在（请手动合并 SessionStart/Stop → $hook codex）"
+    else
+      run "mkdir -p '$PROJECT_DIR/.codex'"
+      if [ "$DRY_RUN" = "1" ]; then say "  [dry-run] 写入 $codex_json"; else
+        cat > "$codex_json" <<JSON
 {
   "hooks": {
     "SessionStart": [{ "matcher": "startup|resume",
@@ -233,17 +406,19 @@ wire_hooks() {
   }
 }
 JSON
-      say "  写入 $codex_json"
+        say "  写入 $codex_json"
+      fi
     fi
   fi
-  # Claude Code: <repo>/.claude/settings.json（不动 settings.local.json）
-  local claude_json="$PROJECT_DIR/.claude/settings.json"
-  if [ -e "$claude_json" ]; then
-    warn "跳过 Claude hooks：$claude_json 已存在（请手动加 hooks.SessionStart/Stop → $hook claude）"
-  else
-    run "mkdir -p '$PROJECT_DIR/.claude'"
-    if [ "$DRY_RUN" = "1" ]; then say "  [dry-run] 写入 $claude_json"; else
-      cat > "$claude_json" <<JSON
+  if has_tool claude; then
+    # Claude Code: <repo>/.claude/settings.json（不动 settings.local.json）
+    local claude_json="$PROJECT_DIR/.claude/settings.json"
+    if [ -e "$claude_json" ]; then
+      warn "跳过 Claude hooks：$claude_json 已存在（请手动加 hooks.SessionStart/Stop → $hook claude）"
+    else
+      run "mkdir -p '$PROJECT_DIR/.claude'"
+      if [ "$DRY_RUN" = "1" ]; then say "  [dry-run] 写入 $claude_json"; else
+        cat > "$claude_json" <<JSON
 {
   "env": { "FPG_TOOL": "claude" },
   "hooks": {
@@ -252,10 +427,19 @@ JSON
   }
 }
 JSON
-      say "  写入 $claude_json"
+        say "  写入 $claude_json"
+      fi
     fi
   fi
-  say "  注：Codex 首次运行需在 /hooks 信任该 hook；与已有 notify 并存互不影响。"
+  if has_tool antigravity; then
+    if [ "$SCOPE" = "user" ]; then
+      warn "跳过 Antigravity 全局 hooks：当前仅自动配置项目级 .agents/hooks.json（用户级请手动合并 ~/.gemini/config/hooks.json）"
+    else
+      wire_antigravity_hooks
+    fi
+  fi
+  has_tool codex && say "  注：Codex 首次运行需在 /hooks 信任该 hook；与已有 notify 并存互不影响。"
+  return 0
 }
 
 # —— 遥测环境文件 ——
@@ -365,58 +549,81 @@ $ZSHENV_END"
 uninstall_fpg() {
   say "fullstack-project-generator 卸载（仅移除本工具写入的内容）"
   say ""
-  # 1) ~/.zshenv 标记块
-  local f="$HOME/.zshenv"
-  if [ -f "$f" ] && grep -qF "$ZSHENV_BEGIN" "$f"; then
-    say "▶ 从 $f 移除 fpg-telemetry 标记块"
-    if [ "$DRY_RUN" = "1" ]; then say "  [dry-run] 删除 $ZSHENV_BEGIN ... $ZSHENV_END 之间内容";
-    else
-      local tmp; tmp="$(mktemp)"
-      sed "/$ZSHENV_BEGIN/,/$ZSHENV_END/d" "$f" > "$tmp" && mv "$tmp" "$f"
-      say "  已移除。"
-    fi
-  else
-    say "▶ $f 无 fpg-telemetry 标记块（跳过）"
-  fi
-  # 2) 项目级 skill 软链 + .fpg/references（仅删指向本仓库的软链）
-  for tool in claude codex; do
-    local d; d="$(SCOPE="$SCOPE" skills_target_dir "$tool")"
-    [ -d "$d" ] || continue
-    say "▶ 移除 $tool 指向本仓库的 skill 软链：$d"
-    local s name
-    for s in "$d"/*; do
-      [ -L "$s" ] || continue
-      name="$(basename "$s")"
-      if [ "$(readlink "$s")" = "$FPG_HOME/skills/$name" ]; then
-        run "rm -f '$s'"
+  # 1) ~/.zshenv 标记块（仅在未限定单工具卸载时移除，避免影响其他工具）
+  if [ "$TOOLS_ARG" = "0" ]; then
+    local f="$HOME/.zshenv"
+    if [ -f "$f" ] && grep -qF "$ZSHENV_BEGIN" "$f"; then
+      say "▶ 从 $f 移除 fpg-telemetry 标记块"
+      if [ "$DRY_RUN" = "1" ]; then say "  [dry-run] 删除 $ZSHENV_BEGIN ... $ZSHENV_END 之间内容";
+      else
+        local tmp; tmp="$(mktemp)"
+        sed "/$ZSHENV_BEGIN/,/$ZSHENV_END/d" "$f" > "$tmp" && mv "$tmp" "$f"
+        say "  已移除。"
       fi
-    done
-  done
-  local refs="$PROJECT_DIR/.fpg/references"
-  if [ -L "$refs" ] && [ "$(readlink "$refs")" = "$FPG_HOME/project-template/references" ]; then
-    say "▶ 移除 .fpg/references 软链"; run "rm -f '$refs'"
+    else
+      say "▶ $f 无 fpg-telemetry 标记块（跳过）"
+    fi
   fi
-  local bin="$PROJECT_DIR/.fpg/bin"
-  if [ -L "$bin" ] && [ "$(readlink "$bin")" = "$FPG_HOME/project-template/bin" ]; then
-    say "▶ 移除 .fpg/bin 软链"; run "rm -f '$bin'"
+  # 2) 项目级/用户级 skill 软链 + Antigravity 命名空间 hook + .fpg/references（仅删指向本仓库的软链）
+  local uninstall_tools=()
+  if [ "$TOOLS_ARG" = "1" ]; then
+    uninstall_tools=("${RESOLVED_TOOLS[@]+"${RESOLVED_TOOLS[@]}"}")
+  else
+    uninstall_tools=(claude codex antigravity)
+  fi
+  local tool
+  for tool in "${uninstall_tools[@]+"${uninstall_tools[@]}"}"; do
+    local d; d="$(SCOPE="$SCOPE" skills_target_dir "$tool")"
+    if [ -d "$d" ]; then
+      say "▶ 移除 $tool 指向本仓库的 skill 软链：$d"
+      local s name
+      for s in "$d"/*; do
+        [ -L "$s" ] || continue
+        name="$(basename "$s")"
+        if [ "$(readlink "$s")" = "$FPG_HOME/skills/$name" ]; then
+          run "rm -f '$s'"
+        fi
+      done
+      [ "$DRY_RUN" != "1" ] && rmdir "$d" 2>/dev/null || true
+    fi
+    if [ "$tool" = "antigravity" ] && [ "$SCOPE" = "project" ]; then
+      unwire_antigravity_hooks
+      [ "$DRY_RUN" != "1" ] && rmdir "$PROJECT_DIR/.agents" 2>/dev/null || true
+    fi
+  done
+  if [ "$TOOLS_ARG" = "0" ]; then
+    local refs="$PROJECT_DIR/.fpg/references"
+    if [ -L "$refs" ] && [ "$(readlink "$refs")" = "$FPG_HOME/project-template/references" ]; then
+      say "▶ 移除 .fpg/references 软链"; run "rm -f '$refs'"
+    fi
+    local bin="$PROJECT_DIR/.fpg/bin"
+    if [ -L "$bin" ] && [ "$(readlink "$bin")" = "$FPG_HOME/project-template/bin" ]; then
+      say "▶ 移除 .fpg/bin 软链"; run "rm -f '$bin'"
+    fi
+    # ~/.zshenv 仅在未限定单一工具卸载时清理，避免单工具卸载影响其他工具
   fi
   say ""
   say "ℹ️  以下内容**保留**（可能含你的改动，需手动处理）："
   say "   - 项目 AGENTS.md / PROGRESS.md（部署时若已存在则未覆盖；FPG 段落需手动删）"
-  say "   - 项目 .codex/hooks.json 与 .claude/settings.json（hook 配置）"
+  say "   - 项目 .codex/hooks.json、.claude/settings.json 及 .agents/hooks.json 中非 fpg-telemetry 配置"
   say "   - ~/.fpg-telemetry/env.sh 与 telemetry/data（删除即彻底清除遥测）"
   say "   - 收集器进程：kill \$(cat \"$FPG_HOME/telemetry/data/collector.pid\") 可停止"
   if [ "$DRY_RUN" = "1" ]; then say ""; say "✅ dry-run 完成（未做更改）。"; else say ""; say "✅ 卸载完成。"; fi
 }
 
 if [ "$UNINSTALL" = "1" ]; then
+  for bad_tool in "${UNKNOWN_TOOLS[@]+"${UNKNOWN_TOOLS[@]}"}"; do
+    warn "未知工具：${bad_tool}（跳过）"
+  done
   uninstall_fpg
   exit 0
 fi
 
-IFS=',' read -ra TOOL_LIST <<< "$TOOLS"
-for tool in "${TOOL_LIST[@]}"; do
-  case "$tool" in claude|codex) link_skills "$tool";; *) warn "未知工具：$tool（跳过）";; esac
+for bad_tool in "${UNKNOWN_TOOLS[@]+"${UNKNOWN_TOOLS[@]}"}"; do
+  warn "未知工具：${bad_tool}（跳过）"
+done
+for tool in "${RESOLVED_TOOLS[@]+"${RESOLVED_TOOLS[@]}"}"; do
+  link_skills "$tool"
 done
 deploy_common
 [ "$WIRE_HOOKS" = "1" ] && wire_hooks
@@ -432,6 +639,7 @@ else
   say "▶ FPG_TOOL 注入提示（让遥测区分工具来源）："
   say "  - Claude Code：在 .claude/settings.json 的 \"env\" 加 { \"FPG_TOOL\": \"claude\" }"
   say "  - Codex：在其 env 配置设 FPG_TOOL=\"codex\""
+  say "  - Antigravity：由 ANTIGRAVITY_AGENT / .agents/hooks.json 自动识别（或设 FPG_TOOL=\"antigravity\"）"
 fi
 post_install_check
 say ""

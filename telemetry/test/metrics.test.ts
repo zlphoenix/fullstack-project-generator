@@ -1094,6 +1094,139 @@ Epic + 1 Sprint。
     expect(stdout).toContain(`plan-sync E123-bootstrap -> project ${expectedProjectId}`);
     expect(stdout).toContain(`GET http://localhost:10000/stats?project=${expectedProjectId}`);
   });
+
+  test("--tools antigravity 按工具隔离软链、合并/卸载 .agents/hooks.json 命名空间并提示 GEMINI.md 冲突", async () => {
+    const dir = await Bun.$`mktemp -d`.text();
+    const projectDir = dir.trim();
+    const homeDir = join(projectDir, "fake-home");
+    await Bun.$`mkdir -p ${join(projectDir, ".agents")} ${homeDir}`.quiet();
+    await Bun.write(join(projectDir, "GEMINI.md"), "# Legacy Gemini Rules without canonical pointer\n");
+    await Bun.write(
+      join(projectDir, ".agents/hooks.json"),
+      JSON.stringify({ "lint-checker": { PostToolUse: [{ matcher: "run_command", hooks: [] }] } }, null, 2)
+    );
+
+    const installProc = Bun.spawn({
+      cmd: [
+        "bash",
+        join(REPO_DIR, "scripts/install.sh"),
+        "--project-dir",
+        projectDir,
+        "--tools",
+        "agy",
+        "--wire-hooks",
+        "--name",
+        "Tester",
+      ],
+      cwd: REPO_DIR,
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env, HOME: homeDir, FPG_TELEMETRY_ENDPOINT: "" },
+    });
+    const [installOut, installErr, installCode] = await Promise.all([
+      new Response(installProc.stdout).text(),
+      new Response(installProc.stderr).text(),
+      installProc.exited,
+    ]);
+    expect(installErr).toBe("");
+    expect(installCode).toBe(0);
+    expect(installOut).toContain("检测到 GEMINI.md 未引用 AGENTS.md");
+    expect(await Bun.file(join(projectDir, "GEMINI.md")).text()).toBe("# Legacy Gemini Rules without canonical pointer\n");
+    expect(await Bun.file(join(projectDir, ".agents/skills/sprint-plan/SKILL.md")).exists()).toBe(true);
+    expect(await Bun.file(join(projectDir, ".claude/settings.json")).exists()).toBe(false);
+    expect(await Bun.file(join(projectDir, ".codex/hooks.json")).exists()).toBe(false);
+
+    const hooksAfterInstall = await Bun.file(join(projectDir, ".agents/hooks.json")).json();
+    expect(hooksAfterInstall["lint-checker"]).toBeDefined();
+    expect(hooksAfterInstall["fpg-telemetry"]?.SessionStart?.[0]?.command).toContain("antigravity_hook.sh");
+    expect(hooksAfterInstall["fpg-telemetry"]?.Stop?.[0]?.command).toContain('decision');
+    expect(hooksAfterInstall["fpg-telemetry"]?.Stop?.[0]?.command).not.toContain(REPO_DIR);
+
+    // 预埋一个 .claude 软链，验证 --tools antigravity --uninstall 不会误删其他工具的软链
+    await Bun.$`mkdir -p ${join(projectDir, ".claude/skills")}`.quiet();
+    await Bun.$`ln -snf ${join(REPO_DIR, "skills/sprint-plan")} ${join(projectDir, ".claude/skills/sprint-plan")}`.quiet();
+
+    const uninstallProc = Bun.spawn({
+      cmd: [
+        "bash",
+        join(REPO_DIR, "scripts/install.sh"),
+        "--project-dir",
+        projectDir,
+        "--tools",
+        "antigravity",
+        "--uninstall",
+      ],
+      cwd: REPO_DIR,
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env, HOME: homeDir },
+    });
+    const [, uninstallErr, uninstallCode] = await Promise.all([
+      new Response(uninstallProc.stdout).text(),
+      new Response(uninstallProc.stderr).text(),
+      uninstallProc.exited,
+    ]);
+    expect(uninstallErr).toBe("");
+    expect(uninstallCode).toBe(0);
+    expect(await Bun.file(join(projectDir, ".agents/skills/sprint-plan/SKILL.md")).exists()).toBe(false);
+    expect(await Bun.file(join(projectDir, ".claude/skills/sprint-plan/SKILL.md")).exists()).toBe(true);
+
+    const hooksAfterUninstall = await Bun.file(join(projectDir, ".agents/hooks.json")).json();
+    expect(hooksAfterUninstall["fpg-telemetry"]).toBeUndefined();
+    expect(hooksAfterUninstall["lint-checker"]).toBeDefined();
+
+    // --scope user 路径验证（dry-run）
+    const userDryProc = Bun.spawn({
+      cmd: [
+        "bash",
+        join(REPO_DIR, "scripts/install.sh"),
+        "--project-dir",
+        projectDir,
+        "--tools",
+        "antigravity",
+        "--scope",
+        "user",
+        "--dry-run",
+      ],
+      cwd: REPO_DIR,
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env, HOME: homeDir },
+    });
+    const [userDryOut, , userDryCode] = await Promise.all([
+      new Response(userDryProc.stdout).text(),
+      new Response(userDryProc.stderr).text(),
+      userDryProc.exited,
+    ]);
+    expect(userDryCode).toBe(0);
+    expect(userDryOut).toContain(`${homeDir}/.gemini/config/skills`);
+
+    // macOS 系统 /bin/bash (Bash 3.2) + LANG=C.UTF-8 兼容性与空 .agents 目录清理校验
+    const cleanProj = join(projectDir, "clean-proj");
+    await Bun.$`mkdir -p ${cleanProj}`.quiet();
+    for (const extraArgs of [
+      ["--tools", "antigravity", "--init", "--dry-run"],
+      ["--tools", "", "--dry-run"],
+      ["--tools", "antigravity", "--name", "Tester"],
+      ["--tools", "antigravity", "--uninstall"],
+    ]) {
+      const sysProc = Bun.spawn({
+        cmd: ["/bin/bash", join(REPO_DIR, "scripts/install.sh"), "--project-dir", cleanProj, ...extraArgs],
+        cwd: REPO_DIR,
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...process.env, HOME: homeDir, LANG: "C.UTF-8", FPG_INSTALL_PROBE_ENDPOINTS: "http://127.0.0.1:1" },
+      });
+      const [, sysErr, sysCode] = await Promise.all([
+        new Response(sysProc.stdout).text(),
+        new Response(sysProc.stderr).text(),
+        sysProc.exited,
+      ]);
+      expect(sysErr).toBe("");
+      expect(sysCode).toBe(0);
+    }
+    expect(await Bun.file(join(cleanProj, ".agents")).exists()).toBe(false);
+  });
 });
 
 describe("collector.sh", () => {

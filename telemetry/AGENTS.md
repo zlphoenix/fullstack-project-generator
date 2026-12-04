@@ -27,3 +27,9 @@ emit.sh (成员本机, shell+curl, 离线缓冲) ──▶ collector (Bun HTTP +
 - **事件演进**：改 schema 时升 `schema_version` 并保持向后兼容；`store.ts` 是存储边界（换外部 DB 只改这里）。
 - **改完必跑** `bun test`；新增指标要加测试。
 - **澄清**：`actor_role`（dev/product/qa/ops/pm）是**人类成员角色**，与"不要按角色拆分 Agent"（[ADR-008](../docs/00-决策记录.md)）无关。
+
+## 新版观测（ADR-021）
+
+- `observatory-store.ts` 保存独立观测实体与修订历史；`insights.ts` 计算新版指标；`web/` 是零依赖本地工作台。
+- 日常遥测不采代码/PII；人工确认的基准案例允许最小脱敏 fixture/输入/验证脚本，保留来源 commit 和内容哈希。选定文档/结构化证据按项目配置保存。
+- 新口径见 `docs/32-研发观测与持续改进.md` 与 E003 设计。状态来自计划；代码/CI 为核验，不自动修改计划。

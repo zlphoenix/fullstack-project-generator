@@ -10,6 +10,12 @@ import { EventStore } from "./store.ts";
 import { validateEvent } from "./schema.ts";
 import { buildStats } from "./metrics.ts";
 import { renderStatsDashboard } from "./dashboard.ts";
+import { ObservatoryStore } from "./observatory-store.ts";
+import { createObservatoryHandler } from "./observatory-api.ts";
+import { createIntegrationHandler, startIntegrationScheduler } from "./integrations.ts";
+import { createImprovementHandler } from "./improvement-api.ts";
+import { startReviewScheduler } from "./reviews.ts";
+import { join } from "node:path";
 
 const PORT = Number(process.env.FPG_TELEMETRY_PORT ?? 10000);
 const DB_PATH = process.env.FPG_TELEMETRY_DB ?? "./data/events.db";
@@ -36,10 +42,28 @@ async function readJson(req: Request): Promise<unknown | null> {
   }
 }
 
-export function createTelemetryHandler(store: EventStore, token: string) {
+export function createTelemetryHandler(store: EventStore, token: string, records = new ObservatoryStore(":memory:")) {
+  const handlers = [createObservatoryHandler(store, records, token), createIntegrationHandler(records, token), createImprovementHandler(store, records, token)];
   return async function fetch(req: Request): Promise<Response> {
     const url = new URL(req.url);
 
+    for (const handler of handlers) {
+      const response = await handler(req);
+      if (response) return response;
+    }
+    const assets: Record<string, [string, string]> = {
+      "/": ["index.html", "text/html; charset=utf-8"],
+      "/report": ["index.html", "text/html; charset=utf-8"],
+      "/observatory/app.js": ["app.js", "text/javascript; charset=utf-8"],
+      "/observatory/style.css": ["style.css", "text/css; charset=utf-8"],
+    };
+    if (req.method === "GET" && assets[url.pathname]) {
+      const [name, type] = assets[url.pathname];
+      return new Response(Bun.file(join(import.meta.dir, "../web", name)), {headers: {
+        "Content-Type": type, "Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+      }});
+    }
     if (req.method === "GET" && url.pathname === "/health") {
       return json({ status: "ok", events: store.count() });
     }
@@ -58,7 +82,7 @@ export function createTelemetryHandler(store: EventStore, token: string) {
     }
 
     // 度量看板：浏览器打开 http://localhost:10000/report[?project=xxx]
-    if (req.method === "GET" && (url.pathname === "/report" || url.pathname === "/")) {
+    if (req.method === "GET" && url.pathname === "/legacy") {
       const project = url.searchParams.get("project") ?? undefined;
       const actor = url.searchParams.get("actor") ?? "anonymous";
       const stats = buildStats(store.all(project ? { project_id: project } : undefined), {
@@ -150,11 +174,19 @@ if (import.meta.main) {
   }
 
   const store = new EventStore(DB_PATH);
+  // Both stores share the configured SQLite file; existing event tables stay intact.
+  const records = new ObservatoryStore(process.env.FPG_OBSERVATORY_DB ?? DB_PATH);
   const server = Bun.serve({
     port: PORT,
-    fetch: createTelemetryHandler(store, TOKEN),
+    hostname: process.env.FPG_TELEMETRY_HOST ?? "127.0.0.1",
+    fetch: createTelemetryHandler(store, TOKEN, records),
   });
 
+  const stopSync = startIntegrationScheduler(records);
+  const stopReviews = startReviewScheduler(store, records);
+  const shutdown = () => { stopSync(); stopReviews(); server.stop(); store.close(); records.close(); process.exit(0); };
+  process.once("SIGTERM", shutdown);
+  process.once("SIGINT", shutdown);
   console.log(`[fpg-telemetry] collector listening on http://localhost:${server.port}`);
   console.log(`[fpg-telemetry] db=${DB_PATH} auth=${TOKEN ? "on" : "off"}`);
 }

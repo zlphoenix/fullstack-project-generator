@@ -13,7 +13,9 @@
     "collector:config": "bash bin/collector.sh config",
     "restart": "bash bin/collector.sh restart",
     "report": "bun run src/report.ts",
-    "test": "bun test"
+    "test": "bun test",
+    "collect": "bun run src/collect.ts",
+    "benchmark": "bun run src/benchmark-runner.ts"
   },
   "engines": {
     "bun": ">=1.1.0"

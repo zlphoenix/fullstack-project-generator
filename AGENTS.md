@@ -54,14 +54,15 @@ cd telemetry && bun run collector                 # 启动中心收集器
 cd telemetry && bun run report --format md        # 生成运营报表
 
 # 跨工具安装（详见 docs/40-分发与部署指南.md）
-bash scripts/install.sh --project-dir <项目路径> --tools claude,codex --dry-run
+bash scripts/install.sh --project-dir <项目路径> --tools claude,codex,antigravity --dry-run
 ```
 
 ## 跨工具说明
 
 - **Claude Code**：从项目 `.claude/skills/`（默认）或 `~/.claude/skills/`（可选用户级）发现 Skill；启动入口 `CLAUDE.md`。
 - **Codex**：从项目 `.codex/skills/` 发现 Skill；自动读取本 `AGENTS.md`。
-- 两者都通过 `scripts/install.sh` 统一配置（软链 Skill，默认项目级、不覆盖同名）。`SKILL.md` 为跨工具标准。
+- **Google Antigravity**：从项目 `.agents/skills/`（默认）或 `~/.gemini/config/skills/`（可选用户级）发现 Skill；自动分层读取 `AGENTS.md` 与 `GEMINI.md`（`GEMINI.md` 仅保留宿主专属补充并指回本文件）；通过 `.agents/hooks.json` 的 `"fpg-telemetry"` 命名空间自动埋点并归集沙箱队列。
+- 三者均通过 `scripts/install.sh` 统一配置（软链 Skill，默认项目级、不覆盖同名）。`SKILL.md` 为跨工具标准。
 - **无 MCP / 无 Python**：跨会话进展由项目产物（PRD/sprint/PROGRESS/git）派生 + 遥测事件统一收集（见 [ADR-013](docs/00-决策记录.md)）。
 - 路径引用以 `$FPG_HOME`（仓库根，由 install.sh 设置）为准；**分发时必须保留完整目录结构**，不可只复制 `skills/` 子目录。
 

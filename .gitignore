@@ -7,3 +7,7 @@ __pycache__/
 # Telemetry runtime state (collector DB/pid/log)
 telemetry/data/
 telemetry/.env
+
+# Local task attribution & sandbox telemetry staging
+.fpg/current-task
+.fpg/telemetry-queue/
